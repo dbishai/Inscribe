@@ -53,7 +53,7 @@ final class TempDir: @unchecked Sendable {
 func patternData(_ count: Int, seed: UInt64 = 0x9E37_79B9_7F4A_7C15) -> Data {
     var state = seed
     var data = Data(count: count)
-    data.withUnsafeMutableBytes { buffer in
+    data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
         for i in 0..<count {
             state ^= state << 13
             state ^= state >> 7
