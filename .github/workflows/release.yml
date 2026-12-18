@@ -1,0 +1,218 @@
+# Lints, tests and builds Inscribe, then publishes a signed, notarized disk image as a
+# GitHub release when a version tag is pushed:
+#
+#   git tag v1.0.0 && git push origin v1.0.0
+#
+# Nothing is built or published unless lint and tests pass.
+#
+# Signing secrets live in a GitHub environment named "release", not in repository
+# secrets, so only the publish job (which runs for version tags only) can read them.
+# Create it under Settings ▸ Environments ▸ New environment ▸ "release", limit it to
+# tags matching "v*", optionally add yourself as a required reviewer, and add:
+#
+#   DEVELOPER_ID_P12           Base64 of a "Developer ID Application" certificate exported as .p12
+#   DEVELOPER_ID_P12_PASSWORD  The .p12's password
+#   NOTARY_KEY_P8              Base64 of an App Store Connect API key (.p8)
+#   NOTARY_KEY_ID              That key's ID
+#   NOTARY_ISSUER_ID           The key's issuer ID
+#
+# Without them, releases are published unsigned, and their notes say how to open them.
+#
+# Running the workflow by hand (Actions ▸ Release ▸ Run workflow) lints, tests and
+# uploads an unsigned disk image as a workflow artifact. It never signs or publishes.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Lint and test
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Use the newest Xcode
+        run: |
+          sudo xcode-select --switch "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+
+      - name: Lint
+        run: xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Package.swift App Sources Tests Plugins
+
+      - name: Test
+        # The system tests create RAM disks and ask authopen for access; CI runners
+        # aren't the place for that.
+        timeout-minutes: 20
+        env:
+          INSCRIBE_SKIP_SYSTEM_TESTS: "1"
+        run: swift test
+
+  build:
+    name: Build (unsigned)
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Use the newest Xcode
+        run: sudo xcode-select --switch "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+
+      - name: Build
+        run: |
+          version="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+          scripts/build-app.sh "$version" "$GITHUB_RUN_NUMBER"
+          scripts/make-dmg.sh .build/app/Inscribe.app "Inscribe-$version.dmg"
+          shasum -a 256 "Inscribe-$version.dmg" > "Inscribe-$version.dmg.sha256"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Inscribe-${{ env.VERSION }}
+          path: |
+            Inscribe-${{ env.VERSION }}.dmg
+            Inscribe-${{ env.VERSION }}.dmg.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Sign, notarize and publish
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write
+    env:
+      CAN_SIGN: ${{ secrets.DEVELOPER_ID_P12 != '' && secrets.NOTARY_KEY_P8 != '' }}
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Use the newest Xcode
+        run: sudo xcode-select --switch "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+
+      - name: Work out the version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          case "$version" in
+            *[!0-9A-Za-z.+-]* | "") echo "::error::Tag '$GITHUB_REF_NAME' isn't a version like v1.2.3"; exit 1 ;;
+          esac
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "DMG=Inscribe-$version.dmg" >> "$GITHUB_ENV"
+
+      - name: Import the signing certificate
+        if: env.CAN_SIGN == 'true'
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)"
+          if [ -z "$identity" ]; then echo "::error::No Developer ID Application identity in the certificate"; exit 1; fi
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Build and sign the app
+        run: scripts/build-app.sh "$VERSION" "$GITHUB_RUN_NUMBER"
+
+      - name: Make the disk image
+        run: scripts/make-dmg.sh .build/app/Inscribe.app "$DMG"
+
+      - name: Notarize
+        if: env.CAN_SIGN == 'true'
+        env:
+          KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          key="$RUNNER_TEMP/notary.p8"
+          printf '%s' "$KEY_P8" | base64 --decode > "$key"
+          auth="--key $key --key-id $KEY_ID --issuer $ISSUER_ID"
+          # The disk image is submitted; Apple checks the app inside it too.
+          xcrun notarytool submit "$DMG" $auth --wait --timeout 30m --output-format json > "$RUNNER_TEMP/notary.json" || true
+          cat "$RUNNER_TEMP/notary.json"
+          id="$(plutil -extract id raw "$RUNNER_TEMP/notary.json" 2>/dev/null || true)"
+          status="$(plutil -extract status raw "$RUNNER_TEMP/notary.json" 2>/dev/null || true)"
+          if [ "$status" != "Accepted" ]; then
+            echo "::error::Notarization finished with status '${status:-unknown}'"
+            if [ -n "$id" ]; then xcrun notarytool log "$id" $auth; fi
+            exit 1
+          fi
+          xcrun stapler staple "$DMG"
+
+      - name: Check what will be published
+        run: |
+          # The image mounts and the app inside verifies (make-dmg.sh checks that).
+          # With signing, Gatekeeper must accept both, offline, from the stapled ticket.
+          if [ "$CAN_SIGN" = "true" ]; then
+            codesign --verify --strict --verbose=2 "$DMG"
+            xcrun stapler validate "$DMG"
+            spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+            codesign --verify --strict --verbose=2 .build/app/Inscribe.app
+            spctl --assess --type execute --verbose=2 .build/app/Inscribe.app
+          fi
+          shasum -a 256 "$DMG" > "$DMG.sha256"
+          cat "$DMG.sha256"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo "Requires macOS 26 or later. Universal: runs natively on Apple silicon and Intel Macs."
+            echo
+            echo "Open \`$DMG\` and drag **Inscribe** to **Applications**."
+            echo
+            echo "SHA-256 of \`$DMG\`: \`$(cut -d' ' -f1 "$DMG.sha256")\`"
+            echo
+            if [ "$CAN_SIGN" = "true" ]; then
+              echo "Signed with a Developer ID and notarized by Apple."
+            else
+              echo "> [!WARNING]"
+              echo "> This build isn't signed or notarized, so macOS will refuse to open it at first."
+              echo "> After the first attempt, open **System Settings ▸ Privacy & Security** and click **Open Anyway**."
+            fi
+          } > "$notes"
+          prerelease=""
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --repo "$GITHUB_REPOSITORY" \
+            --title "Inscribe $VERSION" --notes-file "$notes" --generate-notes --verify-tag $prerelease
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
+          if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          fi

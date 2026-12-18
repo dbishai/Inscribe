@@ -1,0 +1,9 @@
+.DS_Store
+/.build/
+/.swiftpm/
+/Packages/
+*.xcuserstate
+xcuserdata/
+DerivedData/
+Inscribe-*.dmg
+Inscribe-*.dmg.sha256
