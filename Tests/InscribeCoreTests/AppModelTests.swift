@@ -1,12 +1,14 @@
 import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 
 @testable import InscribeCore
 
 /// A runner the test controls: it records the request and finishes when told to.
 /// Like the real coordinator, it can stop by itself when its task is cancelled.
-final class ScriptedRunner: @unchecked Sendable {
+final class ScriptedRunner: ChangeReporting, @unchecked Sendable {
+    let changes = Changes()
     private let lock = NSLock()
     private(set) var requests: [WriteRequest] = []
     private(set) var cancelled = false
@@ -24,6 +26,7 @@ final class ScriptedRunner: @unchecked Sendable {
                         self.stageSink = stage
                         self.continuation = k
                     }
+                    self.changes.changed()
                     // Cancelled before the continuation was stored: honour it now.
                     if self.lock.withLock({ self.cancelled && self.finishesWhenCancelled }) {
                         self.finish(.failure(.cancelled))
@@ -34,6 +37,7 @@ final class ScriptedRunner: @unchecked Sendable {
                     self.cancelled = true
                     return self.finishesWhenCancelled
                 }
+                self.changes.changed()
                 if finish { self.finish(.failure(.cancelled)) }
             }
         }
@@ -48,6 +52,7 @@ final class ScriptedRunner: @unchecked Sendable {
             defer { continuation = nil }
             return continuation
         }
+        changes.changed()
         k?.resume(returning: result)
     }
 }
@@ -56,8 +61,15 @@ final class Clock: @unchecked Sendable {
     private let lock = NSLock()
     private var value: TimeInterval = 0
     private var reads = 0
+    private var _onRead: (@Sendable () -> Void)?
+    /// Called each time the model asks for the time, before it gets the answer.
+    var onRead: (@Sendable () -> Void)? {
+        get { lock.withLock { _onRead } }
+        set { lock.withLock { _onRead = newValue } }
+    }
     var now: TimeInterval {
-        lock.withLock {
+        onRead?()
+        return lock.withLock {
             reads += 1
             return value
         }
@@ -94,7 +106,7 @@ final class ScriptedInspector: @unchecked Sendable {
 }
 
 @MainActor
-@Suite("App model")
+@Suite("App model", .timeLimit(.minutes(1)))
 struct AppModelTests {
     let dir = TempDir()
     let disks = FakeDiskService(disks: [usbStick("disk4"), usbStick("disk5", model: "Pocket", volumes: [])])
@@ -115,15 +127,6 @@ struct AppModelTests {
         )
     }
 
-    /// Waits for work the model does in the background (the watch loop, progress updates).
-    func settle(until condition: @MainActor () -> Bool) async {
-        for _ in 0..<1000 {
-            if condition() { return }
-            await Task.yield()
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-    }
-
     @discardableResult
     func chooseISO(_ name: String = "linux.iso", size: Int = 64 * 1024) async -> URL {
         let url = dir.file(name, Fixture.iso(size: size))
@@ -140,14 +143,14 @@ struct AppModelTests {
     func startRunning() async {
         await ready()
         model.startWrite()
-        await settle { scripted.started }
+        await scripted.until { $0.started }
     }
 
     /// Starts the watch loop and waits for its first scan.
     func watch() async -> Task<Void, Never> {
         let model = model
         let task = Task { await model.watchDrives() }
-        await settle { !model.drives.isEmpty }
+        await model.until { !$0.drives.isEmpty }
         return task
     }
 
@@ -243,11 +246,11 @@ struct AppModelTests {
 
     @Test("The window stays responsive while a scan is slow")
     func slowScan() async {
-        let gate = Gate()
-        disks.onList = { gate.wait() }
+        let gate = disks.holdNextScan()
         let model = model
         let scan = Task { await model.scanDrives() }
-        // The main actor is free while the scanner's thread is blocked.
+        // Getting past this needs the main actor while the scan is stuck.
+        await disks.until { $0.scanCount == 1 }
         model.checksumText = "still responsive"
         #expect(model.checksumText == "still responsive")
         gate.open()
@@ -257,9 +260,9 @@ struct AppModelTests {
 
     @Test("Without watching, refresh requests are ignored")
     func refreshWithoutWatching() async {
+        // Without the watch loop there is nothing to hand the request to, so it's dropped at once.
         model.refreshDrives()
         await chooseISO()
-        try? await Task.sleep(for: .milliseconds(50))
         #expect(disks.scanCount == 0)
         #expect(model.drives.isEmpty)
     }
@@ -274,7 +277,7 @@ struct AppModelTests {
 
         disks.disks.append(usbStick("disk6"))
         disks.fireWatchers()
-        await settle { model.drives.count == 3 }
+        await model.until { $0.drives.count == 3 }
         #expect(model.drives.count == 3)
         task.cancel()
         await task.value
@@ -286,7 +289,7 @@ struct AppModelTests {
         disks.disks.append(usbStick("disk6"))
         let disks = disks
         DispatchQueue.global().async { disks.fireWatchers() }
-        await settle { model.drives.count == 3 }
+        await model.until { $0.drives.count == 3 }
         #expect(model.drives.count == 3)
         task.cancel()
         await task.value
@@ -295,25 +298,26 @@ struct AppModelTests {
     /// The launch hang: one scan per disk event, all at once. A burst must collapse.
     @Test("A burst of disk events during a scan becomes one more scan")
     func watchingCoalesces() async {
-        let gate = Gate()
         let task = await watch()
         let before = disks.scanCount
 
         // Hold the next scan, then report 100 changes while it is running.
-        disks.onList = { gate.wait() }
+        let gate = disks.holdNextScan()
         disks.fireWatchers()
-        await settle { disks.scanCount == before + 1 }
-        disks.onList = nil
+        await disks.until { $0.scanCount == before + 1 }
         for _ in 0..<100 { disks.fireWatchers() }
         disks.disks.append(usbStick("disk6"))
-        gate.open()
 
-        await settle { model.drives.count == 3 }
-        try? await Task.sleep(for: .milliseconds(50))
+        // The watch loop needs the main actor to take in the held scan and ask for the next
+        // request, and this test keeps it from the wait above until the `await` below. So the
+        // whole burst, and the cancellation, are in before the loop looks again: it then makes
+        // the one scan the burst asked for, finds the task cancelled, and ends. The count is
+        // final once it has.
+        task.cancel()
+        gate.open()
+        await task.value
         #expect(disks.scanCount == before + 2, "one held scan, then one for the whole burst")
         #expect(model.drives.count == 3)
-        task.cancel()
-        await task.value
     }
 
     @Test("Choosing an image rescans, so its disk drops out of the list")
@@ -321,7 +325,7 @@ struct AppModelTests {
         let task = await watch()
         disks.protected = ["disk0", "disk4"]
         await chooseISO()
-        await settle { model.drives.map(\.bsdName) == ["disk5"] }
+        await model.until { $0.drives.map(\.bsdName) == ["disk5"] }
         #expect(model.drives.map(\.bsdName) == ["disk5"])
         task.cancel()
         await task.value
@@ -335,14 +339,14 @@ struct AppModelTests {
         #expect(disks.log.contains("unwatch"))
         #expect(disks.watchers.isEmpty)
 
+        // The loop has ended, so the request is dropped at once.
         let scans = disks.scanCount
         model.refreshDrives()
-        try? await Task.sleep(for: .milliseconds(50))
         #expect(disks.scanCount == scans, "nothing is listening any more")
 
         disks.disks.append(usbStick("disk6"))
         let second = await watch()
-        await settle { model.drives.count == 3 }
+        await model.until { $0.drives.count == 3 }
         #expect(model.drives.count == 3)
         second.cancel()
         await second.value
@@ -391,7 +395,7 @@ struct AppModelTests {
         let url = dir.file("slow.iso", Fixture.iso())
         let model = model
         let load = Task { await model.chooseImage(url) }
-        await settle { model.isLoadingImage }
+        await model.until { $0.isLoadingImage }
         #expect(model.writeBlocker == "Opening the image…")
         #expect(!model.canWrite)
         model.startWrite()
@@ -410,7 +414,7 @@ struct AppModelTests {
         let second = dir.file("second.iso", Fixture.iso())
         let model = model
         let a = Task { await model.chooseImage(first) }
-        await settle { model.isLoadingImage }
+        await model.until { $0.isLoadingImage }
         let b = Task { await model.chooseImage(second) }
         // The loader reads one file at a time, so the second waits behind the first.
         gate.open()
@@ -426,7 +430,7 @@ struct AppModelTests {
         let url = dir.file("slow.iso", Fixture.iso())
         let model = model
         let load = Task { await model.chooseImage(url) }
-        await settle { model.isLoadingImage }
+        await model.until { $0.isLoadingImage }
         model.clearImage()
         #expect(!model.isLoadingImage)
         gate.open()
@@ -513,7 +517,7 @@ struct AppModelTests {
         model.startWrite()
         #expect(model.isBusy)
         #expect(model.phase == .running(.checking))
-        await settle { scripted.started }
+        await scripted.until { $0.started }
         let request = scripted.requests.first
         #expect(request?.target.bsdName == "disk4")
         #expect(request?.image.name == "linux.iso")
@@ -543,7 +547,7 @@ struct AppModelTests {
         #expect(model.canWrite)
         #expect(model.confirmationMessage.contains("nothing is erased if it doesn’t match"))
         model.startWrite()
-        await settle { scripted.started }
+        await scripted.until { $0.started }
         #expect(scripted.requests.first?.expectedChecksum?.description == isoChecksum())
     }
 
@@ -581,10 +585,10 @@ struct AppModelTests {
         model.checksumText = isoChecksum()
         await model.waitForChecksum()
         model.startWrite()
-        await settle { scripted.started }
+        await scripted.until { $0.started }
         let p = WriteProgress(phase: .hashing, completed: 32, total: 64)
         scripted.send(.hashing(p))
-        await settle { model.phase == .running(.hashing(p)) }
+        await model.until { $0.phase == .running(.hashing(p)) }
         #expect(model.statusTitle == "Checking the image’s checksum…")
         #expect(model.progressFraction == 0.5)
         scripted.finish(.success(WriteOutcome(bytesWritten: 64, verified: true, checksumMatched: true)))
@@ -595,8 +599,7 @@ struct AppModelTests {
     @Test("Can't start twice or change inputs while running")
     func busyGuards() async {
         await startRunning()
-        model.startWrite()
-        try? await Task.sleep(for: .milliseconds(20))
+        model.startWrite()  // Refused at once: a write is running.
         #expect(scripted.requests.count == 1)
         #expect(!(await model.chooseImage(dir.file("other.iso", Fixture.iso()))))
         #expect(model.image?.name == "linux.iso")
@@ -623,10 +626,10 @@ struct AppModelTests {
     func progress() async {
         await startRunning()
         scripted.send(.writing(WriteProgress(phase: .writing, completed: 0, total: 1_000_000_000)))
-        await settle { model.progressFraction != nil }
+        await model.until { $0.progressFraction != nil }
         clock.advance(2)
         scripted.send(.writing(WriteProgress(phase: .writing, completed: 200_000_000, total: 1_000_000_000)))
-        await settle { model.secondsRemaining != nil }
+        await model.until { $0.secondsRemaining != nil }
         #expect(model.progressFraction == 0.2)
         #expect(model.bytesPerSecond == 100_000_000)
         #expect(model.secondsRemaining == 8)
@@ -639,12 +642,12 @@ struct AppModelTests {
     func phaseResetsEstimate() async {
         await startRunning()
         scripted.send(.writing(WriteProgress(phase: .writing, completed: 0, total: 100)))
-        await settle { model.progressFraction != nil }
+        await model.until { $0.progressFraction != nil }
         clock.advance(1)
         scripted.send(.writing(WriteProgress(phase: .writing, completed: 100, total: 100)))
-        await settle { model.bytesPerSecond != nil }
+        await model.until { $0.bytesPerSecond != nil }
         scripted.send(.verifying(WriteProgress(phase: .verifying, completed: 0, total: 100)))
-        await settle { model.statusTitle == "Verifying…" }
+        await model.until { $0.statusTitle == "Verifying…" }
         #expect(model.bytesPerSecond == nil)
     }
 
@@ -657,7 +660,7 @@ struct AppModelTests {
             scripted.send(.writing(WriteProgress(phase: .writing, completed: UInt64(done), total: 10_000)))
         }
         let last = WriteStage.writing(WriteProgress(phase: .writing, completed: 10_000, total: 10_000))
-        await settle { model.phase == .running(last) }
+        await model.until { $0.phase == .running(last) }
         #expect(model.phase == .running(last))
         #expect(clock.readCount - reads <= 2, "applied \(clock.readCount - reads) updates")
     }
@@ -665,21 +668,26 @@ struct AppModelTests {
     @Test("Progress from the writer's thread arrives in order")
     func progressFromAnotherThread() async {
         await startRunning()
+        // The model reads the clock once for each progress it applies, just before showing it,
+        // so this sees every progress shown but the last.
+        let shown = Mutex<[UInt64]>([])
+        let model = model
+        clock.onRead = {
+            MainActor.assumeIsolated {
+                if case .running(.writing(let p)) = model.phase { shown.withLock { $0.append(p.completed) } }
+            }
+        }
         let scripted = scripted
         DispatchQueue.global().async {
             for done in 1...500 {
                 scripted.send(.writing(WriteProgress(phase: .writing, completed: UInt64(done), total: 500)))
             }
         }
-        var seen: [UInt64] = []
         let last = WriteStage.writing(WriteProgress(phase: .writing, completed: 500, total: 500))
-        for _ in 0..<2000 where model.phase != .running(last) {
-            if case .running(.writing(let p)) = model.phase, seen.last != p.completed { seen.append(p.completed) }
-            await Task.yield()
-        }
-        await settle { model.phase == .running(last) }
-        #expect(model.phase == .running(last))
-        #expect(seen == seen.sorted(), "progress never goes backwards")
+        await model.until { $0.phase == .running(last) }
+        clock.onRead = nil
+        let all = shown.withLock { $0 } + [500]
+        #expect(all == all.sorted() && Set(all).count == all.count, "progress only ever moves forward")
     }
 
     @Test(
@@ -691,7 +699,7 @@ struct AppModelTests {
     func titles(_ stage: WriteStage, _ title: String) async {
         await startRunning()
         scripted.send(stage)
-        await settle { model.phase == .running(stage) }
+        await model.until { $0.phase == .running(stage) }
         #expect(model.statusTitle == title)
         #expect(model.progressFraction == nil)
         if stage == .authorizing { #expect(model.statusDetail.contains("administrator")) }
@@ -741,8 +749,8 @@ struct AppModelTests {
         scripted.finish(.success(WriteOutcome(bytesWritten: 1, verified: true, ejectFailure: nil)))
         await model.waitForWrite()
         model.apply(.writing(WriteProgress(phase: .writing, completed: 1, total: 2)))
+        // The write's progress stream finished with it, so this goes nowhere.
         scripted.send(.writing(WriteProgress(phase: .writing, completed: 1, total: 2)))
-        try? await Task.sleep(for: .milliseconds(20))
         #expect(model.statusTitle == "Done")
     }
 
@@ -752,7 +760,7 @@ struct AppModelTests {
     func cancel() async {
         await startRunning()
         model.cancelWrite()
-        await settle { scripted.cancelled }
+        await scripted.until { $0.cancelled }
         #expect(scripted.cancelled)
         #expect(model.isBusy, "it keeps running until the writer reaches a safe point")
         scripted.finish(.failure(.cancelled))
@@ -786,7 +794,7 @@ struct AppModelTests {
         await model.scanDrives()
         model.selectedDriveID = "disk5"
         model.startWrite()
-        await settle { scripted.requests.count == 2 }
+        await scripted.until { $0.requests.count == 2 }
         #expect(scripted.requests.last?.target.bsdName == "disk5")
     }
 }

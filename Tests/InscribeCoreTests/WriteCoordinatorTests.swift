@@ -245,14 +245,21 @@ struct WriteCoordinatorTests {
 
     @Test("Refuses an image that changed since it was chosen", arguments: ["content", "replace"])
     func imageChanged(_ how: String) async throws {
-        try await Task.sleep(for: .milliseconds(20))
+        // Times are set rather than left to the clock, so neither case depends on time having
+        // moved on since the image was chosen.
+        var later = image.modified
+        later.tv_sec += 1
         if how == "content" {
+            // Same file and size; only its modification time shows the edit.
             let handle = try FileHandle(forWritingTo: image.url)
             try handle.write(contentsOf: Data([1]))
             try handle.close()
+            try setModified(image.url, later)
         } else {
+            // Same size and time, so only the file itself differs.
             try FileManager.default.removeItem(at: image.url)
             try imageData.write(to: image.url)
+            try setModified(image.url, image.modified)
         }
         #expect(await run() == .failure(.imageChanged))
         #expect(opener.requests.isEmpty)
@@ -578,7 +585,7 @@ struct WriteCoordinatorTests {
             let c = coordinator()
             return Task { await runAsApp(c) }
         }
-        while opener.requests.count < count { try? await Task.sleep(for: .milliseconds(5)) }
+        await opener.until { $0.requests.count == count }
 
         // Every write is now blocked in its own queue's thread. The pool still has room.
         let sum = await withTaskGroup(of: Int.self) { group in

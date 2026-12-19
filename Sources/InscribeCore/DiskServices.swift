@@ -42,6 +42,8 @@ public protocol DiskServicing: Sendable {
 public final class DiskArbitrationService: DiskServicing, @unchecked Sendable {
     private let session: DASession
     private let queue = DispatchQueue(label: "Inscribe.DiskArbitration")
+    /// Where every watcher's callbacks run, and where a released watcher is cleaned up.
+    private let watcherQueue = DispatchQueue(label: "Inscribe.DiskWatcher")
     private let runner: CommandRunning
 
     public init(runner: CommandRunning = ProcessRunner()) {
@@ -175,7 +177,21 @@ public final class DiskArbitrationService: DiskServicing, @unchecked Sendable {
     // MARK: Watching
 
     public func watch(_ onChange: @escaping @Sendable () -> Void) -> AnyObject {
-        DiskWatcher(onChange: onChange)
+        watchDisks { _ in onChange() }
+    }
+
+    /// Like `watch`, but says which disk changed and how.
+    func watchDisks(_ onEvent: @escaping @Sendable (DiskEvent) -> Void) -> AnyObject {
+        DiskWatcher(queue: watcherQueue, onEvent: onEvent)
+    }
+
+    /// Returns once the work this service has already queued has run: releasing mount blocks
+    /// and watchers, and any callbacks already delivered to them. After that, a released
+    /// watcher hears nothing more.
+    func drained() async {
+        for queue in [queue, watcherQueue] {
+            await withCheckedContinuation { done in queue.async { done.resume() } }
+        }
     }
 
     // MARK: IOKit helpers
@@ -299,30 +315,43 @@ private final class MountBlock: MountBlocking, @unchecked Sendable {
     deinit { release() }
 }
 
+/// A change Disk Arbitration reported, and the disk it was about.
+enum DiskEvent: Equatable, Sendable {
+    case appeared(String)
+    case disappeared(String)
+    case changed(String)
+}
+
 /// Watches for disks appearing, disappearing and changing.
 private final class DiskWatcher {
     private let session: DASession
-    private let queue = DispatchQueue(label: "Inscribe.DiskWatcher")
+    private let queue: DispatchQueue
     private let context: UnsafeMutableRawPointer
 
     final class Handler: Sendable {
-        let onChange: @Sendable () -> Void
-        init(_ onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
+        let onEvent: @Sendable (DiskEvent) -> Void
+        init(_ onEvent: @escaping @Sendable (DiskEvent) -> Void) { self.onEvent = onEvent }
+
+        static func report(_ context: UnsafeMutableRawPointer?, _ disk: DADisk, _ event: (String) -> DiskEvent) {
+            let name = DADiskGetBSDName(disk).map { String(cString: $0) } ?? ""
+            Unmanaged<Handler>.fromOpaque(context!).takeUnretainedValue().onEvent(event(name))
+        }
     }
 
-    private static let appeared: DADiskAppearedCallback = { _, context in
-        Unmanaged<Handler>.fromOpaque(context!).takeUnretainedValue().onChange()
+    private static let appeared: DADiskAppearedCallback = { disk, context in
+        Handler.report(context, disk, DiskEvent.appeared)
     }
-    private static let disappeared: DADiskDisappearedCallback = { _, context in
-        Unmanaged<Handler>.fromOpaque(context!).takeUnretainedValue().onChange()
+    private static let disappeared: DADiskDisappearedCallback = { disk, context in
+        Handler.report(context, disk, DiskEvent.disappeared)
     }
-    private static let changed: DADiskDescriptionChangedCallback = { _, _, context in
-        Unmanaged<Handler>.fromOpaque(context!).takeUnretainedValue().onChange()
+    private static let changed: DADiskDescriptionChangedCallback = { disk, _, context in
+        Handler.report(context, disk, DiskEvent.changed)
     }
 
-    init(onChange: @escaping @Sendable () -> Void) {
+    init(queue: DispatchQueue, onEvent: @escaping @Sendable (DiskEvent) -> Void) {
+        self.queue = queue
         session = DASessionCreate(kCFAllocatorDefault)!
-        context = Unmanaged.passRetained(Handler(onChange)).toOpaque()
+        context = Unmanaged.passRetained(Handler(onEvent)).toOpaque()
         DARegisterDiskAppearedCallback(session, nil, Self.appeared, context)
         DARegisterDiskDisappearedCallback(session, nil, Self.disappeared, context)
         DARegisterDiskDescriptionChangedCallback(session, nil, nil, Self.changed, context)

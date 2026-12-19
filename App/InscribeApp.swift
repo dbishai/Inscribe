@@ -35,26 +35,41 @@ struct InscribeApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = AppModel.live()
+    let model: AppModel = {
+        #if DEBUG
+            if let model = UITestDrive.model() { return model }
+        #endif
+        return AppModel.live()
+    }()
     let ui = UIState()
+    /// Shows each write in the menu bar as a Live Activity, on macOS 27.3 and later.
+    let liveActivity = WriteLiveActivity()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let (model, liveActivity) = (model, liveActivity)
+        Task.detached(priority: .utility) { await liveActivity.follow(model) }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// Quitting mid-write leaves a half-written drive, so ask first, with "Keep Writing" as the default.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.isBusy else { return .terminateNow }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Stop writing and quit?"
-        alert.informativeText = "The drive won’t be usable until it’s written or erased again."
-        alert.addButton(withTitle: "Keep Writing")
-        let quit = alert.addButton(withTitle: "Quit")
-        quit.hasDestructiveAction = true
-        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
-        // Quit only once the write has actually stopped, so the drive is closed and macOS
-        // may mount disks on it again.
+        if model.isBusy {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Stop writing and quit?"
+            alert.informativeText = "The drive won’t be usable until it’s written or erased again."
+            alert.addButton(withTitle: "Keep Writing")
+            let quit = alert.addButton(withTitle: "Quit")
+            quit.hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        }
+        // Quit only once any write has actually stopped, so the drive is closed and macOS may
+        // mount disks on it again. Live Activities belong to the system and would outlive the
+        // app, so take them out of the menu bar too.
         Task {
             await model.stopWrite()
+            await liveActivity.endAll(waitingAtMost: .seconds(1))
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

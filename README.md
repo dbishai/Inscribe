@@ -22,6 +22,7 @@ Inscribe has no root helper, no privileged daemon, and doesn't need Full Disk Ac
 - **Opens ISO images.** The Open dialog offers only ISO files. A file dragged onto the window is checked by its contents instead, so raw disk images work that way.
 - **Refuses images that would produce an unbootable drive.** Compressed files (XZ, gzip, Zip, bzip2, Zstandard, 7-Zip) and Apple disk images (DMG) are recognized by their contents, whatever their name, and rejected with an explanation. It warns about ISOs that aren't hybrid, and about Windows installer ISOs, which need a different tool.
 - **Ejects the drive when done.** It also keeps your Mac awake during the write, and asks before quitting mid-write.
+- **Follow a write from the menu bar** (macOS 27.3 and later). Each write appears as a Live Activity showing the current step, progress and time remaining, then the result, which stays until you dismiss it, click **Done** or start another write. Quitting removes it.
 
 ## Follows Apple's Human Interface Guidelines
 
@@ -51,7 +52,7 @@ If a release says it isn't notarized, macOS will refuse to open it the first tim
 
 ## Requirements
 
-- macOS 26 or later
+- macOS 26 or later (the menu bar Live Activity needs macOS 27.3)
 - To build: Xcode 26 or later
 
 ## Building and running
@@ -97,18 +98,30 @@ The suite uses Swift Testing. Most tests use in-memory fakes and never touch rea
 INSCRIBE_SKIP_SYSTEM_TESTS=1 swift test
 ```
 
+The UI test drives the Debug app through a whole write, as a person would: the Open panel, the drive menu, the erase confirmation and the write sheet. The drive is a file attached as a disk, which the app sees as a USB stick and as the only drive; afterwards the script checks the file byte for byte. It takes over the screen for about 30 seconds:
+
+```sh
+scripts/ui-test.sh
+```
+
+CI runs all of these before every release.
+
 ## Project layout
 
 | Path | Contents |
 | --- | --- |
-| `Sources/InscribeCore` | Disk discovery and policy, image inspection, checksums, `authopen` access, the writer, the write coordinator, and the window's model. It has no UI code. |
+| `Sources/InscribeCore` | Disk discovery and policy, image inspection, checksums, `authopen` access, the writer, the write coordinator, the window's model, and what the menu bar Live Activity shows. It has no UI code. |
+| `Sources/InscribeActivity` | The Live Activity's data, shared by the app and its extension. |
 | `Sources/InscribeUI` | The SwiftUI window and its previews. |
 | `Sources/CFDPass` | A few lines of C to receive the file descriptor `authopen` sends over a socket. |
 | `Tests/InscribeCoreTests` | The test suite. |
+| `UITests` | The UI test, run by `scripts/ui-test.sh`. |
 | `Plugins/SwiftFormatLint` | The build plugin that lints formatting. |
 | `Inscribe.xcodeproj` | The macOS app target. |
-| `App` | The app's entry point and menu commands (`InscribeApp.swift`) and its icon (`AppIcon.icon`). |
-| `scripts` | `build-app.sh`, `make-dmg.sh`, `format.sh`, and `make-icon.py`, which generates `App/AppIcon.icon`. |
+| `App` | The app's entry point and menu commands (`InscribeApp.swift`), its icon (`AppIcon.icon`), and the Debug-only hook for the UI test (`UITestDrive.swift`). |
+| `ActivityExtension` | The widget extension that draws the Live Activity in the menu bar. |
+| `scripts` | `build-app.sh`, `make-dmg.sh`, `format.sh`, `ui-test.sh`, and `make-icon.py`, which generates `App/AppIcon.icon`. |
+| `release-notes` | What's new in each version, which opens its GitHub release. |
 | `docs` | The landing page (`index.html`), the icon and the screenshots. |
 
 ## How writing works

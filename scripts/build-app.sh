@@ -38,13 +38,26 @@ rm -rf "$APP"
 mkdir -p "$OUT"
 ditto "$DERIVED/Build/Products/Release/Inscribe.app" "$APP"
 
+# The UI tests' hook (App/UITestDrive.swift) offers a disk image as a USB stick. It's for
+# Debug builds only and must never ship.
+if strings -a "$APP/Contents/MacOS/Inscribe" | grep -q INSCRIBE_UI_TEST_DRIVE; then
+    echo "error: the Release build contains the UI-test hook" >&2
+    exit 1
+fi
+
 if [ -n "${SIGN_IDENTITY:-}" ]; then
-    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
+    set -- --timestamp --sign "$SIGN_IDENTITY"
 else
     echo "warning: SIGN_IDENTITY not set; signing ad hoc. Gatekeeper will block this build on other Macs." >&2
-    codesign --force --options runtime --sign - "$APP"
+    set -- --sign -
 fi
-codesign --verify --strict "$APP"
+# Inside out: the Live Activity extension first, then the app. The extension is signed with its
+# entitlements file rather than the ones Xcode gave it: those include get-task-allow, which
+# notarization rejects.
+EXTENSION="$APP/Contents/PlugIns/InscribeActivityExtension.appex"
+codesign --force --options runtime --entitlements ActivityExtension/ActivityExtension.entitlements "$@" "$EXTENSION"
+codesign --force --options runtime "$@" "$APP"
+codesign --verify --strict --deep "$APP"
 
 lipo -archs "$APP/Contents/MacOS/Inscribe"
 echo "Built $APP"

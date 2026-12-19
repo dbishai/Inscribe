@@ -29,6 +29,8 @@ struct BackgroundWorkTests {
         #expect(disks.placements["list"] == Placement(queue: "Inscribe.DriveScan", isMainThread: false))
     }
 
+    /// The scanner's actor runs on a serial queue, so scans can't overlap. This would catch it
+    /// if they ever did: each scan looks for another one running as it goes.
     @Test("Runs one scan at a time")
     func scansSerially() async {
         let disks = FakeDiskService(disks: [usbStick()])
@@ -40,7 +42,6 @@ struct BackgroundWorkTests {
                 return $0
             }
             most.withLock { $0 = max($0, now) }
-            Thread.sleep(forTimeInterval: 0.005)
             running.withLock { $0 -= 1 }
         }
         let scanner = DriveScanner(disks: disks)
@@ -102,11 +103,14 @@ struct BackgroundWorkTests {
     @Test("Cancelling the task stops the read", .timeLimit(.minutes(1)))
     func hashCancelled() async throws {
         let image = try ImageInspector.inspect(dir.file("a.iso", Fixture.iso()))
+        // The read stands still until cancelled, then stops only if it was told.
         let started = Gate()
+        let cancelled = Gate()
         let hasher = ImageHasher { _, cancel, _ throws(WriteFailure) in
             started.open()
-            while !cancel.isCancelled { Thread.sleep(forTimeInterval: 0.001) }
-            throw .cancelled
+            cancelled.wait()
+            if cancel.isCancelled { throw .cancelled }
+            return SHA256.hash(data: Data())
         }
         let task = Task { await hasher.digest(of: image) { _ in } }
         await withCheckedContinuation { k in
@@ -115,7 +119,8 @@ struct BackgroundWorkTests {
                 k.resume()
             }
         }
-        task.cancel()
+        task.cancel()  // Runs the cancellation handler before returning.
+        cancelled.open()
         #expect(await task.value == .failure(.cancelled))
     }
 
@@ -146,8 +151,10 @@ struct BackgroundWorkTests {
         let release = DispatchGroup()
         release.enter()
         let started = Mutex(0)
+        let changes = Changes()
         let block: @Sendable () -> Void = {
             started.withLock { $0 += 1 }
+            changes.changed()
             release.wait()
         }
         let url = dir.file("a.iso", Fixture.iso())
@@ -164,7 +171,7 @@ struct BackgroundWorkTests {
             let scanner = DriveScanner(disks: disks)
             return Task { await scanner.scan(protecting: ["/"]) }
         }
-        while started.withLock({ $0 }) < count * 2 { try? await Task.sleep(for: .milliseconds(5)) }
+        await changes.until { started.withLock { $0 } == count * 2 }
 
         let sum = await withTaskGroup(of: Int.self) { group in
             for i in 0..<(count * 4) { group.addTask { i } }

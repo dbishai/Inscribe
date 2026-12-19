@@ -3,7 +3,10 @@
 #
 #   git tag v1.0.0 && git push origin v1.0.0
 #
-# Nothing is built or published unless lint and tests pass.
+# Write release-notes/<version>.md (what's new) first: it opens the release's notes, and a
+# release without it fails before it is built or published.
+#
+# Nothing is built or published unless lint, the unit tests and the system tests pass.
 #
 # Signing secrets live in a GitHub environment named "release", not in repository
 # secrets, so only the publish job (which runs for version tags only) can read them.
@@ -34,10 +37,17 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# GitHub's Xcode 27 image (macOS 27, Apple silicon) has several Xcodes and defaults to 27.1.
+# Live Activities on the Mac need the macOS 27.3 SDK, so name the Xcode rather than take
+# the default or the newest. /Applications/Xcode_27.3.app may be a link to a release
+# candidate; xcodebuild -version shows which build it is.
+env:
+  XCODE: /Applications/Xcode_27.3.app
+
 jobs:
   check:
     name: Lint and test
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       # actions/checkout v7.0.1
@@ -45,27 +55,30 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Use the newest Xcode
+      - name: Use Xcode 27.3
         run: |
-          sudo xcode-select --switch "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          sudo xcode-select --switch "$XCODE"
           xcodebuild -version
 
       - name: Lint
-        run: xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Package.swift App Sources Tests Plugins
+        run: xcrun swift-format lint --strict --parallel --recursive --configuration .swift-format Package.swift App ActivityExtension Sources Tests UITests Plugins
 
       - name: Test
-        # The system tests create RAM disks and ask authopen for access; CI runners
-        # aren't the place for that.
+        # The system tests run in a job of their own (below), on a fresh runner.
         timeout-minutes: 20
         env:
           INSCRIBE_SKIP_SYSTEM_TESTS: "1"
         run: swift test
 
-  build:
-    name: Build (unsigned)
-    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-    needs: check
-    runs-on: macos-26
+  system:
+    name: System and UI tests (end to end)
+    # The system tests attach RAM disks, erase, mount and unmount them through Disk
+    # Arbitration, open them through authopen and write, verify and eject an image with the
+    # real coordinator. The UI test then does a whole write through the app's window. A disk
+    # the runner attaches belongs to it, so authopen opens it without a password dialog. No
+    # real drive is touched: everything targets disks the tests attach, and the startup disk
+    # is checked to be refused.
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       # actions/checkout v7.0.1
@@ -73,8 +86,49 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Use the newest Xcode
-        run: sudo xcode-select --switch "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+      - name: Use Xcode 27.3
+        run: |
+          sudo xcode-select --switch "$XCODE"
+          xcodebuild -version
+
+      - name: Show the runner's disks
+        run: diskutil list
+
+      - name: System tests
+        timeout-minutes: 20
+        run: swift test --filter SystemTests
+
+      - name: UI test
+        # The Debug app writes an image to a file-backed disk through its own window: the
+        # Open panel, the drive menu, the erase confirmation and the write sheet. The script
+        # then checks the disk byte for byte.
+        timeout-minutes: 20
+        run: scripts/ui-test.sh
+
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: ui-test-results
+          path: .build/UITests.xcresult
+          if-no-files-found: ignore
+
+  build:
+    name: Build (unsigned)
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    needs: [check, system]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Use Xcode 27.3
+        run: |
+          sudo xcode-select --switch "$XCODE"
+          xcodebuild -version
 
       - name: Build
         run: |
@@ -96,8 +150,8 @@ jobs:
   publish:
     name: Sign, notarize and publish
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-    needs: check
-    runs-on: macos-26
+    needs: [check, system]
+    runs-on: xcode-27
     timeout-minutes: 60
     environment: release
     permissions:
@@ -110,14 +164,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Use the newest Xcode
-        run: sudo xcode-select --switch "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+      - name: Use Xcode 27.3
+        run: |
+          sudo xcode-select --switch "$XCODE"
+          xcodebuild -version
 
       - name: Work out the version
         run: |
           version="${GITHUB_REF_NAME#v}"
           case "$version" in
             *[!0-9A-Za-z.+-]* | "") echo "::error::Tag '$GITHUB_REF_NAME' isn't a version like v1.2.3"; exit 1 ;;
+          esac
+          # Every release says what's new; prereleases (1.2.0-beta.1) may skip it.
+          case "$version" in
+            *-*) ;;
+            *) if [ ! -f "release-notes/$version.md" ]; then
+                 echo "::error::Write release-notes/$version.md, what's new in this version, before tagging it"
+                 exit 1
+               fi ;;
           esac
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "DMG=Inscribe-$version.dmg" >> "$GITHUB_ENV"
@@ -190,6 +254,13 @@ jobs:
         run: |
           notes="$RUNNER_TEMP/notes.md"
           {
+            # What's new, written for this version: release-notes/<version>.md.
+            if [ -f "release-notes/$VERSION.md" ]; then
+              cat "release-notes/$VERSION.md"
+              echo
+              echo "## Download"
+              echo
+            fi
             echo "Requires macOS 26 or later. Universal: runs natively on Apple silicon and Intel Macs."
             echo
             echo "Open \`$DMG\` and drag **Inscribe** to **Applications**."

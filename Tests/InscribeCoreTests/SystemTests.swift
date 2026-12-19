@@ -46,6 +46,8 @@ final class PretendUSB: DiskServicing, @unchecked Sendable {
         guard d.bsdName == bsd else { return d }
         var d = d
         d.busProtocol = "USB"
+        // Since macOS 27, Disk Arbitration doesn't say whether a RAM disk is internal.
+        d.isInternal = false
         d.deviceModel = "Test Stick"
         d.mediaPath = "test:\(bsd)"
         return d
@@ -64,19 +66,19 @@ final class PretendUSB: DiskServicing, @unchecked Sendable {
 
 let systemTestsEnabled = ProcessInfo.processInfo.environment["INSCRIBE_SKIP_SYSTEM_TESTS"] == nil
 
-@Suite("System (real Disk Arbitration, authopen and a RAM disk)", .serialized, .enabled(if: systemTestsEnabled))
+@Suite(
+    "System (real Disk Arbitration, authopen and a RAM disk)", .serialized, .enabled(if: systemTestsEnabled),
+    .timeLimit(.minutes(5)))
 struct SystemTests {
     let service = DiskArbitrationService()
 
-    nonisolated(nonsending) func waitUntil(_ condition: () throws -> Bool, timeout: Duration = .seconds(10))
-        async rethrows -> Bool
-    {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if try condition() { return true }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        return try condition()
+    /// Returns once `condition` holds, checking it now and after each change Disk Arbitration
+    /// reports.
+    nonisolated(nonsending) func untilDisks(_ condition: () throws -> Bool) async rethrows {
+        let changes = Changes()
+        let token = service.watch { changes.changed() }
+        try await changes.until(condition)
+        withExtendedLifetime(token) {}
     }
 
     @Test("The startup disk is protected and never eligible")
@@ -121,10 +123,15 @@ struct SystemTests {
     func ramDiskRefused() throws {
         let ram = try RAMDisk()
         let description = try #require(service.describe(ram.bsd))
-        #expect(description.busProtocol == "Disk Image")
         #expect(description.mediaSize == ram.size)
-        #expect(description.isInternal == false, "It really does claim to be external")
+        // Its protocol ("Disk Image" before macOS 27, "Virtual Interface" since) and whether
+        // it's internal (unreported since macOS 27) vary; its model and I/O path give it away.
         #expect(DiskPolicy.reasons(description, protected: []).contains(.diskImage))
+        // With those other refusals set aside, the disk-image check alone still refuses it.
+        var disguised = description
+        disguised.busProtocol = "USB"
+        disguised.isInternal = false
+        #expect(DiskPolicy.reasons(disguised, protected: []) == [.diskImage])
         #expect(service.wholeDisks().contains { $0.bsdName == ram.bsd.rawValue })
         let eligible = DiskPolicy.eligible(service.wholeDisks(), protected: [])
         #expect(!eligible.contains { $0.bsdName == ram.bsd.rawValue })
@@ -182,13 +189,19 @@ struct SystemTests {
         let erase = try ProcessRunner().run(
             "/usr/sbin/diskutil", ["eraseDisk", "HFS+", "INSCRIBETEST", "GPT", ram.bsd.rawValue])
         try #require(erase.status == 0, "\(String(decoding: erase.stdout, as: UTF8.self))")
-        // GPT puts an EFI partition at s1; the HFS+ volume is s2.
+        // Whether GPT gets an EFI partition depends on the disk's size and the macOS version,
+        // so find the slice holding the volume rather than assume it.
+        let list = try ProcessRunner().run("/usr/sbin/diskutil", ["list", "-plist", ram.bsd.rawValue])
+        let plist = try PropertyListSerialization.propertyList(from: list.stdout, format: nil) as? [String: Any]
+        let partitions = (plist?["AllDisksAndPartitions"] as? [[String: Any]])?.first?["Partitions"] as? [[String: Any]]
+        let volume = try #require(
+            partitions?.first { $0["VolumeName"] as? String == "INSCRIBETEST" }?["DeviceIdentifier"] as? String)
         func mounted() throws -> Bool {
-            let r = try ProcessRunner().run("/usr/sbin/diskutil", ["info", "-plist", "\(ram.bsd.rawValue)s2"])
+            let r = try ProcessRunner().run("/usr/sbin/diskutil", ["info", "-plist", volume])
             let info = try PropertyListSerialization.propertyList(from: r.stdout, format: nil) as? [String: Any]
             return (info?["MountPoint"] as? String)?.isEmpty == false
         }
-        #expect(try await waitUntil { try mounted() })
+        try await untilDisks { try mounted() }
         #expect(service.describe(ram.bsd)?.volumeNames.contains("INSCRIBETEST") == true)
 
         let block = service.blockMounts(on: ram.bsd)
@@ -200,13 +213,14 @@ struct SystemTests {
 
         block.release()
         block.release()  // idempotent
+        await service.drained()  // Releasing finishes on the session's queue.
         let allowed = try ProcessRunner().run("/usr/sbin/diskutil", ["mountDisk", ram.bsd.rawValue])
         #expect(allowed.status == 0)
-        #expect(try await waitUntil { try mounted() })
+        try await untilDisks { try mounted() }
 
         try await service.unmountAll(ram.bsd)
         try await service.eject(ram.bsd)
-        #expect(await waitUntil { service.describe(ram.bsd) == nil })
+        await untilDisks { service.describe(ram.bsd) == nil }
     }
 
     @Test("Unmounting a disk that's gone is an error")
@@ -214,29 +228,34 @@ struct SystemTests {
         let ram = try RAMDisk()
         let bsd = ram.bsd
         ram.detach()
-        _ = await waitUntil { service.describe(bsd) == nil }
+        await untilDisks { service.describe(bsd) == nil }
         await #expect(throws: (any Error).self) { try await service.unmountAll(bsd) }
     }
 
     @Test("The watcher reports a disk appearing and disappearing, then stops when released")
     func watcher() async throws {
-        let counter = Counter()
-        var token: AnyObject? = service.watch { counter.increment() }
-        try await Task.sleep(for: .milliseconds(500))
-        let before = counter.value
+        let heard = DiskEvents()
+        var token: AnyObject? = service.watchDisks(heard.record)
         let ram = try RAMDisk()
-        #expect(await waitUntil { counter.value > before })
-        let afterAttach = counter.value
+        await heard.until(.appeared(ram.bsd.rawValue))
         ram.detach()
-        #expect(await waitUntil { counter.value > afterAttach })
+        await heard.until(.disappeared(ram.bsd.rawValue))
+
         withExtendedLifetime(token) {}
         token = nil
-        try await Task.sleep(for: .milliseconds(200))
-        let afterRelease = counter.value
+        await service.drained()
+        let before = heard.all.count
+
+        // Another disk comes and goes. A watcher still registered hears it; the released one
+        // mustn't.
+        let control = DiskEvents()
+        let other = service.watchDisks(control.record)
         let another = try RAMDisk()
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(counter.value == afterRelease, "a released watcher reports nothing")
+        await control.until(.appeared(another.bsd.rawValue))
         another.detach()
+        await control.until(.disappeared(another.bsd.rawValue))
+        withExtendedLifetime(other) {}
+        #expect(heard.all.count == before, "a released watcher hears nothing")
     }
 
     @Test("Mount blocks can be released from any thread, many times, while disks come and go")
@@ -246,6 +265,7 @@ struct SystemTests {
         DispatchQueue.concurrentPerform(iterations: 200) { i in blocks[i % blocks.count].release() }
         let allowed = try ProcessRunner().run("/usr/sbin/diskutil", ["mountDisk", ram.bsd.rawValue])
         _ = allowed  // A blank RAM disk has nothing to mount; this only exercises the callbacks.
+        await service.drained()  // Every release has run before the disk goes.
     }
 
     @Test("End to end: the coordinator writes, verifies and ejects a whole drive via authopen")
@@ -274,12 +294,24 @@ struct SystemTests {
         #expect(outcome.verified)
         #expect(outcome.ejectFailure == nil)
         #expect(log.names == ["checking", "unmounting", "authorizing", "writing", "verifying", "ejecting"])
-        #expect(await waitUntil { service.describe(ram.bsd) == nil }, "The RAM disk should be ejected")
+        await untilDisks { service.describe(ram.bsd) == nil }  // Ejected.
     }
 }
 
-final class Counter: Sendable {
-    private let count = Mutex(0)
-    var value: Int { count.withLock { $0 } }
-    func increment() { count.withLock { $0 += 1 } }
+/// Disk Arbitration's reports to one watcher, which a test can wait on.
+final class DiskEvents: Sendable {
+    private let events = Mutex<[DiskEvent]>([])
+    let changes = Changes()
+
+    var all: [DiskEvent] { events.withLock { $0 } }
+
+    func record(_ event: DiskEvent) {
+        events.withLock { $0.append(event) }
+        changes.changed()
+    }
+
+    /// Returns once `event` has been reported.
+    func until(_ event: DiskEvent) async {
+        await changes.until { all.contains(event) }
+    }
 }

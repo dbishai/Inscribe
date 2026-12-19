@@ -50,6 +50,8 @@ public final class AppModel {
     public private(set) var secondsRemaining: Double?
     /// The drive being written, kept for messages after it disappears from the list.
     public private(set) var activeDrive: DiskDescription?
+    /// How many writes have been started, so each can be told apart from the last.
+    public private(set) var writeCount = 0
 
     // MARK: Dependencies
 
@@ -429,6 +431,7 @@ public final class AppModel {
         let request = WriteRequest(
             image: image, target: drive, verify: verify, expectedChecksum: expectedChecksum
         )
+        writeCount += 1
         activeDrive = drive
         estimator.reset()
         bytesPerSecond = nil

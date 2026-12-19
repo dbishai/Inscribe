@@ -4,4 +4,4 @@
 set -eu
 cd "$(dirname "$0")/.."
 exec xcrun swift-format format --in-place --parallel --recursive \
-    --configuration .swift-format Package.swift App Sources Tests Plugins
+    --configuration .swift-format Package.swift App ActivityExtension Sources Tests UITests Plugins

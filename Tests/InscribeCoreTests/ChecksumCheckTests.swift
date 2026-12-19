@@ -6,7 +6,8 @@ import Testing
 
 /// A hasher the test controls: records what it was asked to read, can hold a read until a
 /// gate opens, and notices being cancelled. It hashes the real file once released.
-final class ScriptedHasher: @unchecked Sendable {
+final class ScriptedHasher: ChangeReporting, @unchecked Sendable {
+    let changes = Changes()
     private let lock = NSLock()
     private var names: [String] = []
     private var gate: Gate?
@@ -31,12 +32,14 @@ final class ScriptedHasher: @unchecked Sendable {
                 defer { self.gate = nil }
                 return self.gate
             }
+            self.changes.changed()
             if let gate {
                 progress(WriteProgress(phase: .hashing, completed: image.size / 2, total: image.size))
                 gate.wait()
             }
             if cancel.isCancelled {
                 self.lock.withLock { self.cancelled.append(image.name) }
+                self.changes.changed()
                 throw .cancelled
             }
             return try ImageHasher.hashFile(image, cancel: cancel, progress: progress)
@@ -45,7 +48,7 @@ final class ScriptedHasher: @unchecked Sendable {
 }
 
 @MainActor
-@Suite("Checking a pasted checksum")
+@Suite("Checking a pasted checksum", .timeLimit(.minutes(1)))
 struct ChecksumCheckTests {
     let dir = TempDir()
     let disks = FakeDiskService(disks: [usbStick("disk4")])
@@ -69,14 +72,6 @@ struct ChecksumCheckTests {
         await model.scanDrives()
         model.selectedDriveID = "disk4"
         return SHA256Checksum(SHA256.hash(data: data)).description
-    }
-
-    func settle(until condition: @MainActor () -> Bool) async {
-        for _ in 0..<1000 {
-            if condition() { return }
-            await Task.yield()
-            try? await Task.sleep(for: .milliseconds(2))
-        }
     }
 
     let wrong = String(repeating: "ab", count: 32)
@@ -131,7 +126,7 @@ struct ChecksumCheckTests {
         #expect(model.checksumAnnouncement == nil)
         let gate = hashes.holdNext()
         model.checksumText = hex
-        await settle { model.checksumStatus == .checking(0.5) }
+        await model.until { $0.checksumStatus == .checking(0.5) }
         #expect(model.checksumAnnouncement == nil)
         gate.open()
         await model.waitForChecksum()
@@ -181,7 +176,7 @@ struct ChecksumCheckTests {
         let hex = await ready(model)
         let gate = hashes.holdNext()
         model.checksumText = hex
-        await settle { model.checksumStatus == .checking(0.5) }
+        await model.until { $0.checksumStatus == .checking(0.5) }
         #expect(model.checksumStatus == .checking(0.5))
         #expect(model.writeBlocker == "Checking the image against the checksum…")
         #expect(model.checksumStatusMessage == "Checking the image against the checksum…")
@@ -200,14 +195,14 @@ struct ChecksumCheckTests {
         let firstHex = await ready(model, name: "first.iso", label: "FIRST")
         let gate = hashes.holdNext()
         model.checksumText = firstHex
-        await settle { hashes.calls == ["first.iso"] }
+        await hashes.until { $0.calls == ["first.iso"] }
 
         let secondHex = await ready(model, name: "second.iso", label: "SECOND")
         #expect(model.checksumText.isEmpty)  // A checksum belongs to one file.
         #expect(model.checksumStatus == .none)
         model.checksumText = firstHex
         gate.open()
-        await settle { hashes.cancellations == ["first.iso"] }
+        await hashes.until { $0.cancellations == ["first.iso"] }
         await model.waitForChecksum()
         #expect(model.checksumStatus != .matches)  // The first file's hash isn't the second's.
         model.checksumText = secondHex
@@ -221,11 +216,11 @@ struct ChecksumCheckTests {
         let hex = await ready(model)
         let gate = hashes.holdNext()
         model.checksumText = hex
-        await settle { !hashes.calls.isEmpty }
+        await hashes.until { !$0.calls.isEmpty }
         model.clearImage()
         #expect(model.checksumStatus == .none)
         gate.open()
-        await settle { hashes.cancellations == ["linux.iso"] }
+        await hashes.until { $0.cancellations == ["linux.iso"] }
         #expect(hashes.cancellations == ["linux.iso"])
         #expect(model.checksumStatus == .none)
     }
@@ -279,7 +274,7 @@ struct ChecksumCheckTests {
         model.checksumText = hex
         await model.waitForChecksum()
         model.startWrite()
-        await settle { scripted.started }
+        await scripted.until { $0.started }
         let request = try #require(scripted.requests.first)
         #expect(request.expectedChecksum?.description == hex)
         scripted.finish(.success(WriteOutcome(bytesWritten: 1, verified: true, checksumMatched: true)))

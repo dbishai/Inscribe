@@ -14,13 +14,16 @@ let package = Package(
         .library(name: "InscribeCore", targets: ["InscribeCore"]),
         // A library of its own, so Xcode has an "InscribeUI" scheme for the SwiftUI previews.
         .library(name: "InscribeUI", targets: ["InscribeUI"]),
+        // What a write's Live Activity shows, shared with the Live Activity extension.
+        .library(name: "InscribeActivity", targets: ["InscribeActivity"]),
     ],
     targets: [
         // Tiny C shim: Swift cannot use the CMSG_* macros needed for SCM_RIGHTS.
         .target(name: "CFDPass"),
+        .target(name: "InscribeActivity", plugins: swiftFormat),
         .target(
             name: "InscribeCore",
-            dependencies: ["CFDPass"],
+            dependencies: ["CFDPass", "InscribeActivity"],
             linkerSettings: [
                 .linkedFramework("DiskArbitration"),
                 .linkedFramework("IOKit"),
@@ -30,7 +33,11 @@ let package = Package(
         ),
         // The window's views.
         .target(name: "InscribeUI", dependencies: ["InscribeCore"], plugins: swiftFormat),
-        .testTarget(name: "InscribeCoreTests", dependencies: ["InscribeCore", "CFDPass"], plugins: swiftFormat),
+        .testTarget(
+            name: "InscribeCoreTests",
+            dependencies: ["InscribeCore", "InscribeActivity", "CFDPass"],
+            plugins: swiftFormat
+        ),
         .plugin(name: "SwiftFormatLint", capability: .buildTool()),
     ]
 )

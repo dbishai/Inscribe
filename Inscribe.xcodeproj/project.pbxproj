@@ -9,16 +9,74 @@
 /* Begin PBXBuildFile section */
 		1A5C00000000000000000101 /* InscribeCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1A5C00000000000000000201 /* InscribeCore */; };
 		1A5C00000000000000000102 /* InscribeUI in Frameworks */ = {isa = PBXBuildFile; productRef = 1A5C00000000000000000202 /* InscribeUI */; };
+		1A5C00000000000000000401 /* InscribeActivity in Frameworks */ = {isa = PBXBuildFile; productRef = 1A5C00000000000000000203 /* InscribeActivity */; };
+		1A5C00000000000000000402 /* InscribeActivityExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 1A5C00000000000000000410 /* InscribeActivityExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		1A5C00000000000000000403 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1A5C00000000000000000009 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1A5C00000000000000000420;
+			remoteInfo = InscribeActivityExtension;
+		};
+		1A5C00000000000000000506 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1A5C00000000000000000009 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1A5C00000000000000000006;
+			remoteInfo = Inscribe;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		1A5C00000000000000000404 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				1A5C00000000000000000402 /* InscribeActivityExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		1A5C00000000000000000001 /* Inscribe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Inscribe.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1A5C00000000000000000410 /* InscribeActivityExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = InscribeActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		1A5C00000000000000000500 /* InscribeUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = InscribeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		1A5C00000000000000000411 /* Exceptions for "ActivityExtension" folder in "InscribeActivityExtension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 1A5C00000000000000000420 /* InscribeActivityExtension */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		1A5C00000000000000000002 /* App */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = App;
+			sourceTree = "<group>";
+		};
+		1A5C00000000000000000412 /* ActivityExtension */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				1A5C00000000000000000411 /* Exceptions for "ActivityExtension" folder in "InscribeActivityExtension" target */,
+			);
+			path = ActivityExtension;
+			sourceTree = "<group>";
+		};
+		1A5C00000000000000000501 /* UITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -33,6 +91,21 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		1A5C00000000000000000413 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1A5C00000000000000000401 /* InscribeActivity in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A5C00000000000000000503 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -40,6 +113,8 @@
 			isa = PBXGroup;
 			children = (
 				1A5C00000000000000000002 /* App */,
+				1A5C00000000000000000412 /* ActivityExtension */,
+				1A5C00000000000000000501 /* UITests */,
 				1A5C00000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -48,6 +123,8 @@
 			isa = PBXGroup;
 			children = (
 				1A5C00000000000000000001 /* Inscribe.app */,
+				1A5C00000000000000000410 /* InscribeActivityExtension.appex */,
+				1A5C00000000000000000500 /* InscribeUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -62,10 +139,12 @@
 				1A5C00000000000000000007 /* Sources */,
 				1A5C00000000000000000003 /* Frameworks */,
 				1A5C00000000000000000008 /* Resources */,
+				1A5C00000000000000000404 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				1A5C00000000000000000405 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				1A5C00000000000000000002 /* App */,
@@ -79,6 +158,50 @@
 			productReference = 1A5C00000000000000000001 /* Inscribe.app */;
 			productType = "com.apple.product-type.application";
 		};
+		1A5C00000000000000000420 /* InscribeActivityExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1A5C00000000000000000430 /* Build configuration list for PBXNativeTarget "InscribeActivityExtension" */;
+			buildPhases = (
+				1A5C00000000000000000421 /* Sources */,
+				1A5C00000000000000000413 /* Frameworks */,
+				1A5C00000000000000000422 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				1A5C00000000000000000412 /* ActivityExtension */,
+			);
+			name = InscribeActivityExtension;
+			packageProductDependencies = (
+				1A5C00000000000000000203 /* InscribeActivity */,
+			);
+			productName = InscribeActivityExtension;
+			productReference = 1A5C00000000000000000410 /* InscribeActivityExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		1A5C00000000000000000505 /* InscribeUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1A5C00000000000000000508 /* Build configuration list for PBXNativeTarget "InscribeUITests" */;
+			buildPhases = (
+				1A5C00000000000000000502 /* Sources */,
+				1A5C00000000000000000503 /* Frameworks */,
+				1A5C00000000000000000504 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				1A5C00000000000000000507 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				1A5C00000000000000000501 /* UITests */,
+			);
+			name = InscribeUITests;
+			productName = InscribeUITests;
+			productReference = 1A5C00000000000000000500 /* InscribeUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -91,6 +214,13 @@
 				TargetAttributes = {
 					1A5C00000000000000000006 = {
 						CreatedOnToolsVersion = 27.3;
+					};
+					1A5C00000000000000000420 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+					1A5C00000000000000000505 = {
+						CreatedOnToolsVersion = 27.3;
+						TestTargetID = 1A5C00000000000000000006;
 					};
 				};
 			};
@@ -112,12 +242,28 @@
 			projectRoot = "";
 			targets = (
 				1A5C00000000000000000006 /* Inscribe */,
+				1A5C00000000000000000420 /* InscribeActivityExtension */,
+				1A5C00000000000000000505 /* InscribeUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		1A5C00000000000000000008 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A5C00000000000000000422 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A5C00000000000000000504 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -134,9 +280,70 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		1A5C00000000000000000421 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A5C00000000000000000502 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		1A5C00000000000000000405 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1A5C00000000000000000420 /* InscribeActivityExtension */;
+			targetProxy = 1A5C00000000000000000403 /* PBXContainerItemProxy */;
+		};
+		1A5C00000000000000000507 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1A5C00000000000000000006 /* Inscribe */;
+			targetProxy = 1A5C00000000000000000506 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		1A5C00000000000000000509 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.davidbishai.InscribeUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TEST_TARGET_NAME = Inscribe;
+			};
+			name = Debug;
+		};
+		1A5C0000000000000000050A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.davidbishai.InscribeUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TEST_TARGET_NAME = Inscribe;
+			};
+			name = Release;
+		};
 		1A5C00000000000000000302 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -153,12 +360,13 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Inscribe;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 David Bishai. MIT License.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.davidbishai.Inscribe;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.davidbishai.Inscribe.debug;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
@@ -181,11 +389,12 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Inscribe;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 David Bishai. MIT License.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.davidbishai.Inscribe;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -236,9 +445,76 @@
 			};
 			name = Release;
 		};
+		1A5C00000000000000000431 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ActivityExtension/ActivityExtension.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ActivityExtension/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Inscribe;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 David Bishai. MIT License.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 27.3;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.davidbishai.Inscribe.debug.Activity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		1A5C00000000000000000432 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ActivityExtension/ActivityExtension.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ActivityExtension/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Inscribe;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 David Bishai. MIT License.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 27.3;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.davidbishai.Inscribe.Activity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		1A5C00000000000000000508 /* Build configuration list for PBXNativeTarget "InscribeUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A5C00000000000000000509 /* Debug */,
+				1A5C0000000000000000050A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		1A5C00000000000000000301 /* Build configuration list for PBXNativeTarget "Inscribe" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -253,6 +529,15 @@
 			buildConfigurations = (
 				1A5C00000000000000000305 /* Debug */,
 				1A5C00000000000000000306 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1A5C00000000000000000430 /* Build configuration list for PBXNativeTarget "InscribeActivityExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A5C00000000000000000431 /* Debug */,
+				1A5C00000000000000000432 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -276,6 +561,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 1A5C00000000000000000200 /* XCLocalSwiftPackageReference "." */;
 			productName = InscribeUI;
+		};
+		1A5C00000000000000000203 /* InscribeActivity */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1A5C00000000000000000200 /* XCLocalSwiftPackageReference "." */;
+			productName = InscribeActivity;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

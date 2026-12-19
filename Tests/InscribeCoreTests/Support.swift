@@ -1,7 +1,66 @@
 import Dispatch
 import Foundation
+import Observation
 
 @testable import InscribeCore
+
+// MARK: - Waiting for things to happen
+
+// Tests never sleep or poll. They wait for the model's own change notifications, or for a fake
+// to say it was called, and check their condition again only then.
+
+extension AppModel {
+    /// Returns once `condition` holds, checking it now and each time the model changes.
+    func until(_ condition: @escaping @MainActor @Sendable (AppModel) -> Bool) async {
+        for await met in Observations({ @MainActor [self] in condition(self) }) where met { return }
+    }
+}
+
+/// Lets a test wait for a fake's state to meet a condition. The fake calls `changed()` after
+/// each change to its state.
+final class Changes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func changed() {
+        let woken = lock.withLock {
+            count += 1
+            defer { waiters.removeAll() }
+            return waiters
+        }
+        for waiter in woken { waiter.resume() }
+    }
+
+    /// Returns once `condition` holds, checking it now and after each change.
+    nonisolated(nonsending) func until(_ condition: () throws -> Bool) async rethrows {
+        while true {
+            let seen = lock.withLock { count }
+            if try condition() { return }
+            await withCheckedContinuation { waiter in
+                // A change between checking and getting here would otherwise go unnoticed.
+                let missed = lock.withLock {
+                    guard count == seen else { return true }
+                    waiters.append(waiter)
+                    return false
+                }
+                if missed { waiter.resume() }
+            }
+        }
+    }
+}
+
+/// A fake whose state tests can wait on.
+protocol ChangeReporting: AnyObject {
+    var changes: Changes { get }
+}
+
+extension ChangeReporting {
+    /// Returns once `condition` holds for this fake, checking it again after each change.
+    nonisolated(nonsending) func until(_ condition: (Self) -> Bool) async {
+        await changes.until { condition(self) }
+    }
+}
 
 // MARK: - Threads
 
@@ -62,6 +121,12 @@ func patternData(_ count: Int, seed: UInt64 = 0x9E37_79B9_7F4A_7C15) -> Data {
         }
     }
     return data
+}
+
+/// Sets a file's modification time to exactly `time`, to the nanosecond.
+func setModified(_ url: URL, _ time: timespec) throws {
+    let times = [timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)), time]
+    guard utimensat(AT_FDCWD, url.path, times, 0) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno)!) }
 }
 
 // MARK: - Image fixtures
@@ -221,7 +286,8 @@ final class MemorySource: PositionalReading, @unchecked Sendable {
 
 // MARK: - Disk service fake
 
-final class FakeDiskService: DiskServicing, @unchecked Sendable {
+final class FakeDiskService: DiskServicing, ChangeReporting, @unchecked Sendable {
+    let changes = Changes()
     private let lock = NSLock()
     private var _disks: [DiskDescription]
     private var _log: [String] = []
@@ -232,8 +298,8 @@ final class FakeDiskService: DiskServicing, @unchecked Sendable {
     var unmountError: Error?
     var ejectError: Error?
     var onUnmount: (() -> Void)?
-    /// Called at the start of every scan (`wholeDisks`), on the scanning thread.
-    var onList: (@Sendable () -> Void)?
+    private var _onList: (@Sendable () -> Void)?
+    private var heldScan: Gate?
     private(set) var mountBlocksHeld = 0
     private(set) var mountBlocksCreated = 0
     private var _watchers: [@Sendable () -> Void] = []
@@ -264,13 +330,37 @@ final class FakeDiskService: DiskServicing, @unchecked Sendable {
         set { lock.withLock { _disks = newValue } }
     }
 
+    /// Called at the start of every scan (`wholeDisks`), on the scanning thread.
+    var onList: (@Sendable () -> Void)? {
+        get { lock.withLock { _onList } }
+        set { lock.withLock { _onList = newValue } }
+    }
+
+    /// Makes the next scan wait, once it has started, until the returned gate opens.
+    func holdNextScan() -> Gate {
+        let gate = Gate()
+        lock.withLock { heldScan = gate }
+        return gate
+    }
+
     var log: [String] { lock.withLock { _log } }
-    private func record(_ entry: String) { lock.withLock { _log.append(entry) } }
+    private func record(_ entry: String) {
+        lock.withLock { _log.append(entry) }
+        changes.changed()
+    }
 
     func wholeDisks() -> [DiskDescription] {
-        record("list")
         place("list")
-        lock.withLock { onList }?()
+        // Taking the hold and counting the scan happen together, so a test that sees the count
+        // knows which scan is held.
+        let (hold, onList) = lock.withLock {
+            _log.append("list")
+            defer { heldScan = nil }
+            return (heldScan, _onList)
+        }
+        changes.changed()
+        onList?()
+        hold?.wait()
         return disks
     }
 
@@ -352,7 +442,8 @@ final class FakeBlock: MountBlocking, @unchecked Sendable {
 // MARK: - Opener and inspector fakes
 
 /// Opens a regular file instead of a device, and records what it was asked.
-final class FakeOpener: DeviceOpening, @unchecked Sendable {
+final class FakeOpener: DeviceOpening, ChangeReporting, @unchecked Sendable {
+    let changes = Changes()
     let lock = NSLock()
     var fileURL: URL
     var error: DeviceOpenError?
@@ -360,24 +451,29 @@ final class FakeOpener: DeviceOpening, @unchecked Sendable {
     var otherError: (any Error)?
     /// Runs while "the password dialog is up", on the thread that opens the device.
     var onOpen: (() -> Void)?
-    private(set) var requests: [(path: String, prompt: String)] = []
-    private(set) var opened: [FileDescriptor] = []
-    private(set) var placement: Placement?
+    private var _requests: [(path: String, prompt: String)] = []
+    private var _opened: [FileDescriptor] = []
+    private var _placement: Placement?
+
+    var requests: [(path: String, prompt: String)] { lock.withLock { _requests } }
+    var opened: [FileDescriptor] { lock.withLock { _opened } }
+    var placement: Placement? { lock.withLock { _placement } }
 
     init(fileURL: URL) { self.fileURL = fileURL }
 
     func openReadWrite(_ path: String, prompt: String) throws -> FileDescriptor {
         lock.withLock {
-            requests.append((path, prompt))
-            placement = .current
+            _requests.append((path, prompt))
+            _placement = .current
         }
+        changes.changed()
         onOpen?()
         if let error { throw error }
         if let otherError { throw otherError }
         let fd = open(fileURL.path, O_RDWR)
         precondition(fd >= 0, "fixture missing")
         let descriptor = FileDescriptor(fd)
-        lock.withLock { opened.append(descriptor) }
+        lock.withLock { _opened.append(descriptor) }
         return descriptor
     }
 }

@@ -271,6 +271,7 @@ private struct DrivePicker: View {
             }
             .pickerStyle(.menu)
             .disabled(true)
+            .accessibilityIdentifier("drive-picker")
         } else {
             Picker("Drive", selection: $model.selectedDriveID) {
                 if model.selectedDriveID == nil {
@@ -287,6 +288,7 @@ private struct DrivePicker: View {
                 }
             }
             .pickerStyle(.menu)
+            .accessibilityIdentifier("drive-picker")
             .help(model.selectedDrive.map { "\($0.displayName) (\($0.bsdName))" } ?? "")
         }
     }

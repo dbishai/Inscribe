@@ -92,44 +92,49 @@ struct LiveServiceTests {
     func mountBlocks() async throws {
         let blocks = (0..<50).map { _ in service.blockMounts(on: missing) }
         DispatchQueue.concurrentPerform(iterations: 500) { i in blocks[i % blocks.count].release() }
-        // Released blocks free their state on the session's queue; give it a moment, then
-        // make sure the service still answers.
-        try await Task.sleep(for: .milliseconds(100))
+        // Released blocks free their state on the session's queue. Once that has run, the
+        // service must still answer.
+        await service.drained()
         #expect(!service.wholeDisks().isEmpty)
     }
 
     @Test("A mount block that's never released explicitly is released when it goes away")
-    func mountBlockDeinit() async throws {
+    func mountBlockDeinit() async {
         do { _ = service.blockMounts(on: missing) }
-        try await Task.sleep(for: .milliseconds(50))
+        await service.drained()
         #expect(!service.wholeDisks().isEmpty)
     }
 
     /// Disk Arbitration reports every disk already attached when a watcher starts.
-    @Test("A watcher hears about attached disks, from its own queue, and stops when released")
+    @Test(
+        "A watcher hears about the startup disk, from its own queue, and can be released",
+        .timeLimit(.minutes(1)))
     func watcher() async throws {
-        let events = Mutex(0)
+        let startup = try #require(startupDisks.first)
+        let events = Mutex<[DiskEvent]>([])
         let placements = Mutex<Set<String>>([])
-        var token: AnyObject? = service.watch {
-            events.withLock { $0 += 1 }
+        let changes = Changes()
+        var token: AnyObject? = service.watchDisks { event in
+            events.withLock { $0.append(event) }
             placements.withLock { _ = $0.insert(currentQueueLabel()) }
+            changes.changed()
         }
-        for _ in 0..<500 where events.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(events.withLock { $0 } > 0)
+        await changes.until { events.withLock { $0 }.contains(.appeared(startup)) }
         #expect(placements.withLock { $0 } == ["Inscribe.DiskWatcher"])
+
         withExtendedLifetime(token) {}
         token = nil
-        try await Task.sleep(for: .milliseconds(100))
+        await service.drained()
         #expect(!service.wholeDisks().isEmpty)
     }
 
     @Test("Many watchers can come and go")
-    func watchers() async throws {
+    func watchers() async {
         for _ in 0..<20 {
             let token = service.watch {}
             withExtendedLifetime(token) {}
         }
-        try await Task.sleep(for: .milliseconds(100))
+        await service.drained()
         #expect(!service.wholeDisks().isEmpty)
     }
 }
