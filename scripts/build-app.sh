@@ -38,9 +38,9 @@ rm -rf "$APP"
 mkdir -p "$OUT"
 ditto "$DERIVED/Build/Products/Release/Inscribe.app" "$APP"
 
-# The UI tests' hook (App/UITestDrive.swift) offers a disk image as a USB stick. It's for
-# Debug builds only and must never ship.
-if strings -a "$APP/Contents/MacOS/Inscribe" | grep -q INSCRIBE_UI_TEST_DRIVE; then
+# The UI tests' hooks (App/UITestDrive.swift, App/UITestUpdates.swift) offer a disk image as a
+# USB stick and fake GitHub's answer. They're for Debug builds only and must never ship.
+if strings -a "$APP/Contents/MacOS/Inscribe" | grep -q INSCRIBE_UI_TEST_; then
     echo "error: the Release build contains the UI-test hook" >&2
     exit 1
 fi

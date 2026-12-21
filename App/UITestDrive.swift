@@ -16,6 +16,9 @@
     enum UITestDrive {
         static let environmentKey = "INSCRIBE_UI_TEST_DRIVE"
 
+        /// True when a UI test runs the app with a test disk.
+        static var isActive: Bool { ProcessInfo.processInfo.environment[environmentKey] != nil }
+
         @MainActor
         static func model() -> AppModel? {
             guard let name = ProcessInfo.processInfo.environment[environmentKey], let bsd = BSDName(name) else {

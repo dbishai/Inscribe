@@ -1,7 +1,10 @@
 #!/bin/sh
-# Runs the UI test (UITests/WriteFlowUITests.swift): the real app, in a Debug build, writes
-# an image to a disk through its own window, and this script then checks byte for byte that
-# the image is on the disk.
+# Runs the UI tests: the real app, in a Debug build.
+#
+# - UITests/WriteFlowUITests.swift writes an image to a disk through the app's own window, and
+#   this script then checks byte for byte that the image is on the disk.
+# - UITests/UpdateUITests.swift drives the update checks, with GitHub's answer faked by the
+#   app (App/UITestUpdates.swift), so nothing is fetched.
 #
 #   scripts/ui-test.sh
 #

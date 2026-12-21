@@ -23,6 +23,7 @@ Inscribe has no root helper, no privileged daemon, and doesn't need Full Disk Ac
 - **Refuses images that would produce an unbootable drive.** Compressed files (XZ, gzip, Zip, bzip2, Zstandard, 7-Zip) and Apple disk images (DMG) are recognized by their contents, whatever their name, and rejected with an explanation. It warns about ISOs that aren't hybrid, and about Windows installer ISOs, which need a different tool.
 - **Ejects the drive when done.** It also keeps your Mac awake during the write, and asks before quitting mid-write.
 - **Follow a write from the menu bar** (macOS 27.3 and later). Each write appears as a Live Activity showing the current step, progress and time remaining, then the result, which stays until you dismiss it, click **Done** or start another write. Quitting removes it.
+- **Tells you when there's a new version.** At launch, at most once a day, Inscribe asks GitHub for the latest release and, if it's newer, offers to open its page. The request carries only its version number, and Inscribe downloads and installs nothing itself. Turn it off with **Inscribe ▸ Check for Updates Automatically**, or check any time with **Check for Updates…**.
 
 ## Follows Apple's Human Interface Guidelines
 
